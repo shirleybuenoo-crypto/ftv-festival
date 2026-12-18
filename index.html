@@ -114,6 +114,67 @@ function shareWA(){
   return m?"Quadra "+c+": "+plain(teamName(m.t1))+" "+m.score[0]+" x "+m.score[1]+" "+plain(teamName(m.t2)):"Quadra "+c+": aguardando jogo"});
  window.open("https://wa.me/?text="+encodeURIComponent("🏐 Festival de Futevôlei ao vivo\n"+lines.join("\n")+"\nAcompanhe o placar: "+(S.settings.publicPageUrl||PUBLIC_URL)),"_blank");
 }
+function normPhone(p){
+ let d=String(p||"").replace(/\D/g,"");
+ if(d.startsWith("0"))d=d.replace(/^0+/,"");
+ if(d.length===10||d.length===11)d="55"+d;
+ return d.length>=12?d:"";
+}
+function drawNoticeInfo(t){
+ const catMatches=S.matches.filter(m=>m.category===t.category&&!m.isReset);
+ const no={};catMatches.forEach((m,i)=>no[m.id]=i+1);
+ const byeMatch=catMatches.find(m=>m.status==="done"&&m.wo&&m.winner===t.id&&(!m.t1||!m.t2));
+ const next=catMatches.find(m=>m.status!=="done"&&(m.t1===t.id||m.t2===t.id));
+ if(!next)return null;
+ const oppId=next.t1===t.id?next.t2:next.t1;
+ return {match:next,no:no[next.id],oppId,opp:oppId?plain(teamName(oppId)):"quem vencer o jogo anterior",
+  court:next.court||0,bye:!!byeMatch,round:next.round};
+}
+function drawNoticeText(t){
+ const info=drawNoticeInfo(t),url=S.settings.publicPageUrl||PUBLIC_URL;
+ const head=["O sorteio foi realizado! 🏐","","Sua dupla: "+plain(teamName(t.id)),"Categoria: "+t.category,""];
+ if(!info)return head.concat(["Acompanhe a chave e os jogos ao vivo:",url]).join("\n");
+ const courtLine=info.court?"Quadra: "+info.court:"Quadra: aguardando chamada, acompanhe pelo link";
+ const gameLine=info.bye
+  ?"Sua dupla avançou direto na primeira rodada. O próximo jogo de vocês é o jogo nº "+info.no+", contra a dupla "+info.opp+"."
+  :"Seu primeiro jogo é o jogo nº "+info.no+", contra a dupla "+info.opp+".";
+ return head.concat([gameLine,courtLine,"","Acompanhe ao vivo:",url]).join("\n");
+}
+function drawNoticeUrl(t){
+ const phone=normPhone(t.phone);
+ return phone?"https://wa.me/"+phone+"?text="+encodeURIComponent(drawNoticeText(t)):"";
+}
+async function markDrawNotified(id){
+ await mutate(st=>{const t=st.teams.find(x=>x.id===id);
+  if(t)t.drawNotifiedAt=new Date().toLocaleString("pt-BR")});
+}
+async function setTeamPhone(id){
+ const t=team(id),phone=prompt("WhatsApp da dupla "+plain(teamName(id))+" (com DDD):",t.phone||"");
+ if(phone===null)return;
+ await mutate(st=>{const x=st.teams.find(y=>y.id===id);if(x)x.phone=phone.trim()});
+}
+function drawNoticesHtml(){
+ const cats=S.categories.filter(c=>S.matches.some(m=>m.category===c.name));
+ if(!cats.length)return"";
+ let h=`<div class="card"><h2>📲 Avisos do sorteio no WhatsApp</h2>
+ <p class="small">Um toque por dupla: o botão abre o WhatsApp da organização com a mensagem pronta do sorteio (número do jogo, adversário e quadra). Não é disparo automático.</p>`;
+ for(const c of cats){
+  const teams=S.teams.filter(t=>t.category===c.name&&t.payStatus==="paid")
+   .sort((a,b)=>((drawNoticeInfo(a)||{}).no||99)-((drawNoticeInfo(b)||{}).no||99));
+  const notified=teams.filter(t=>t.drawNotifiedAt).length;
+  h+=`<h3>${esc(c.name)} · ${notified} de ${teams.length} duplas avisadas</h3>`;
+  h+=teams.map(t=>{
+   const info=drawNoticeInfo(t),url=drawNoticeUrl(t);
+   const summary=info?(info.bye?"Avançou direto · próximo jogo nº "+info.no:"Jogo nº "+info.no)
+    +" contra "+esc(info.opp)+(info.court?" · Quadra "+info.court:" · aguardando chamada"):"Sorteada";
+   const action=url
+    ?`<a class="btn ${t.drawNotifiedAt?"alt":""} sm" target="_blank" rel="noreferrer" href="${esc(url)}" onclick="markDrawNotified('${t.id}')">${t.drawNotifiedAt?"Avisado ✓, enviar de novo":"💬 Avisar no WhatsApp"}</a>`
+    :`<span class="small">⚠️ Sem WhatsApp cadastrado para esta dupla.</span> <button class="btn alt sm" onclick="setTeamPhone('${t.id}')">Cadastrar WhatsApp</button>`;
+   return `<p><b>${teamName(t.id)}</b><br><span class="small">${summary}${t.drawNotifiedAt?"<br>Aviso enviado em "+esc(t.drawNotifiedAt):""}</span><br>${action}</p>`;
+  }).join("");
+ }
+ return h+"</div>";
+}
 function matchCard(m,extra){
  const st={playing:"AO VIVO",called:"CHAMADO",waiting:"Aguardando",done:"Encerrado"}[m.status];
  return `<div class="card"><span class="tag ${m.status==="called"?"sun":""}">${st}</span> <span class="small">${esc(m.category)} · ${esc(m.round)}${m.court?" · Quadra "+m.court:""}</span>
@@ -227,7 +288,7 @@ async function register(){
   const barrier=(name,nick,h)=>{const r=rankOf(cat);if(!r)return null;
    return st.champions.find(c=>c.placement===1&&rankOf(c.category)>r&&((h&&c.cpfHash===h)||c.name.toLowerCase()===name.toLowerCase()||c.nick.toLowerCase()===nick.toLowerCase()))};
   blocked=barrier(v("n1"),v("k1"),h1)||barrier(v("n2"),v("k2"),h2);
-  created={id:uid(),category:cat,phone:v("phone"),payStatus:"pending",method:"",tx:"",paidAt:"",uniform:"",analysis:blocked?"pending":"",
+  created={id:uid(),category:cat,phone:v("phone"),payStatus:"pending",method:"",tx:"",paidAt:"",uniform:"",drawNotifiedAt:"",analysis:blocked?"pending":"",
    a1:{name:v("n1"),nick:v("k1"),cpfHash:h1},a2:{name:v("n2"),nick:v("k2"),cpfHash:h2},createdAt:new Date().toISOString()};
   st.teams.push(created);
   st.events.push({text:"Nova dupla inscrita em "+cat+": "+created.a1.nick+" & "+created.a2.nick,at:new Date().toLocaleString("pt-BR")});
@@ -424,6 +485,7 @@ function vAdmin(){
  <button class="btn sm" onclick="drawCat('${esc(c.name)}')">🎲 Sortear duplas pagas</button>
  <button class="btn alt sm" onclick="registerPodium('${esc(c.name)}')">Gravar pódio na base</button>
  <button class="btn alt sm" onclick="mutate(st=>{st.categories.splice(${i},1)})">Excluir</button></p>`).join("")}</div>
+ ${drawNoticesHtml()}
  <div class="card"><h2>🔎 Pedidos de análise de categoria</h2>
  ${S.teams.filter(t=>t.analysis==="pending").map(t=>`<p><b>${teamName(t.id)}</b> · ${esc(t.category)}
  <button class="btn sm" onclick="decide('${t.id}',true)">Liberar</button>
@@ -440,6 +502,7 @@ function vAdmin(){
  <div class="card"><h2>👥 Duplas, pagamento e uniforme</h2>
  <h3>Cadastrar dupla</h3>
  <label>Categoria</label><select id="acat">${S.categories.map(c=>`<option>${esc(c.name)}</option>`).join("")}</select>
+ <label>WhatsApp da dupla</label><input id="aphone" inputmode="tel" placeholder="DDD + número">
  <label>Atleta 1</label><input id="an1" placeholder="Nome completo"><input id="ak1" placeholder="Apelido"><input id="ac1" placeholder="CPF" inputmode="numeric">
  <label>Atleta 2</label><input id="an2" placeholder="Nome completo"><input id="ak2" placeholder="Apelido"><input id="ac2" placeholder="CPF" inputmode="numeric">
  <button class="btn" onclick="adminAddTeam()">Cadastrar dupla</button>
@@ -520,13 +583,13 @@ async function saveSettings(){
 async function adminAddTeam(){
  const v=id=>$(id).value.trim();if(!v("an1")||!v("an2"))return msg("Preencha os nomes dos dois atletas.");
  const h1=await sha(v("ac1").replace(/\D/g,"")),h2=await sha(v("ac2").replace(/\D/g,""));
- await mutate(st=>st.teams.push({id:uid(),category:v("acat"),phone:"",payStatus:"pending",method:"",tx:"",paidAt:"",uniform:"",analysis:"",
+ await mutate(st=>st.teams.push({id:uid(),category:v("acat"),phone:v("aphone"),payStatus:"pending",method:"",tx:"",paidAt:"",uniform:"",drawNotifiedAt:"",analysis:"",
   a1:{name:v("an1"),nick:v("ak1")||v("an1").split(" ")[0],cpfHash:h1},a2:{name:v("an2"),nick:v("ak2")||v("an2").split(" ")[0],cpfHash:h2},createdAt:new Date().toISOString()}));
 }
 async function adminBulk(){
  const cat=$("acat").value,lines=$("bulk").value.split("\n").map(x=>x.trim()).filter(Boolean);
  await mutate(st=>{for(const line of lines){const[a,b]=line.split("/").map(x=>(x||"").trim());if(!a||!b)continue;
-  st.teams.push({id:uid(),category:cat,phone:"",payStatus:"pending",method:"",tx:"",paidAt:"",uniform:"",analysis:"",
+  st.teams.push({id:uid(),category:cat,phone:"",payStatus:"pending",method:"",tx:"",paidAt:"",uniform:"",drawNotifiedAt:"",analysis:"",
    a1:{name:a,nick:a.split(" ")[0],cpfHash:""},a2:{name:b,nick:b.split(" ")[0],cpfHash:""},createdAt:new Date().toISOString()})}});
 }
 async function confirmPay(id){await mutate(st=>{const t=st.teams.find(x=>x.id===id);
@@ -583,6 +646,7 @@ async function drawCat(cat){
   let teams=st.teams.filter(t=>t.category===cat&&t.payStatus==="paid"&&t.analysis!=="pending");
   if(teams.length<2){err="Precisa de pelo menos 2 duplas pagas em "+cat+".";return}
   teams=teams.sort(()=>Math.random()-.5);
+  teams.forEach(t=>t.drawNotifiedAt="");
   st.matches=st.matches.filter(m=>m.category!==cat);
   let size=2;while(size<teams.length)size*=2;
   const ids=teams.map(t=>t.id),byes=size-ids.length,seeds=[];
@@ -633,7 +697,7 @@ async function drawCat(cat){
   st.events.push({text:"🎲 Sorteio feito em "+cat+" com "+teams.length+" duplas.",at:new Date().toLocaleString("pt-BR")});
   callNext(st);
  });
- msg(err||"Sorteio feito em "+cat+". Os primeiros jogos já foram chamados para as quadras.");
+ msg(err||"Sorteio feito em "+cat+". Os primeiros jogos já foram chamados para as quadras. Avise as duplas no cartão 📲 Avisos do sorteio no WhatsApp, logo abaixo das categorias.");
 }
 load(true);
 setInterval(()=>{if(loaded)load(false)},6000);
